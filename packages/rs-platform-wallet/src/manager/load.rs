@@ -2391,6 +2391,7 @@ mod private_payment_hold_tests {
                     identity_user_abandoned: false,
                     spend_context: None,
                     anchor_height: None,
+                    identity_index: None,
                 },
                 PrivateContactPayment {
                     sender: SENDER,

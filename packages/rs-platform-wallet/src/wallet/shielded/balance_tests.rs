@@ -448,6 +448,7 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
                     identity_user_abandoned: false,
                     spend_context: None,
                     anchor_height: None,
+                    identity_index: None,
                 },
             )
             .unwrap();
@@ -513,7 +514,10 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
         "another wallet is not restored by this bind"
     );
     drop(store);
-    coordinator.unregister_wallet(wallet).await;
+    coordinator
+        .unregister_wallet(wallet)
+        .await
+        .expect("unregister wallet");
     assert_eq!(
         coordinator.local_balance_snapshot(wallet).await.unwrap(),
         ShieldedLocalBalanceState::Unbound
