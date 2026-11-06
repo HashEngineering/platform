@@ -1498,6 +1498,23 @@ pub enum PlatformWalletError {
     #[error("Shielded sync failed: {0}")]
     ShieldedSyncFailed(String),
 
+    /// The foreign-key (one-time-invitation) note scan consumed its
+    /// per-attempt work budget before covering the requested value
+    /// (dashpay/platform#4306). RETRYABLE, and the retry is CHEAP: progress
+    /// was checkpointed at tree position `scanned_through`, so the next
+    /// attempt resumes there instead of restarting — attempts compound until
+    /// the note is found or the tree is genuinely exhausted.
+    ///
+    /// Hosts MUST render this as "still searching — retry", never as an
+    /// invalid, already-claimed, or unfunded invitation: the scan has simply
+    /// not looked far enough yet, and treating it as terminal would strand a
+    /// genuinely funded claim whose note sits deep in the tree.
+    #[error(
+        "shielded foreign-key scan paused at tree position {scanned_through} after \
+         exhausting its per-attempt budget; progress is checkpointed — retry to continue"
+    )]
+    ShieldedForeignScanBudgetExhausted { scanned_through: u64 },
+
     /// A background sync pass did not drain within its quiesce budget, so
     /// the operation that required a "no more persister stores" barrier
     /// (manager shutdown, `clear_shielded`, a sync-state reset) aborted
@@ -1553,6 +1570,86 @@ pub enum PlatformWalletError {
     /// `0` carries a human-readable reason.
     #[error("Shielded spend cannot use a Platform-recorded anchor: {0}")]
     ShieldedNoRecordedAnchor(String),
+
+    /// A one-time-key (shielded invitation) claim could not be completed: the invitation note's
+    /// nullifier is already spent on chain, and the wallet could **not** produce positive evidence
+    /// that *this* claim's Type-20 transition created an identity.
+    ///
+    /// This is a **terminal** outcome for the invitation — the note is consumed, so no retry can
+    /// spend it again — and it is deliberately distinct from
+    /// [`Self::ShieldedBroadcastUnconfirmed`] (retryable: executed, not yet resolvable) and from
+    /// success. It is returned instead of a success whenever the recovered identity fails either
+    /// ownership binding checked by `recovered_identity_matches_claim`, which covers two real
+    /// on-chain outcomes that a naive "nullifier spent + a key matches" test reports as success:
+    ///
+    /// 1. **Chargeable `UnshieldAction` fallback.** When a submitted unique public-key hash is
+    ///    already registered, Type-20 finalizes the shielded spend as an `UnshieldTransitionAction`
+    ///    with `chargeable_failure: true` and creates **no** identity, crediting the invitation
+    ///    value to `send_to_address_on_creation_failure` minus a penalty. The nullifier is spent and
+    ///    the *pre-existing* colliding identity is findable under the submitted MASTER auth key
+    ///    hash, so key-hash existence alone would report a successful claim that never happened.
+    /// 2. **A competing holder of the same bearer key.** The identity id is derived from published
+    ///    nullifiers only, never from identity keys, so when two or more real notes are spent (no
+    ///    randomized padding action) another holder of the same one-time key produces the *same*
+    ///    derived id under *their* keys. Returning that identity would register a foreign identity
+    ///    at this wallet's identity index.
+    ///
+    /// `reason` carries which binding failed, for diagnostics.
+    #[error(
+        "Shielded invitation already claimed: its note is spent on chain but this wallet cannot \
+         prove that this claim created an identity ({reason}); the invitation cannot be claimed \
+         again"
+    )]
+    ShieldedInviteAlreadyClaimed { reason: String },
+
+    /// A one-time-key (shielded invitation) claim was retried with arguments that do **not** match
+    /// the transition the earlier attempt actually submitted, so the retry was refused before
+    /// touching the network.
+    ///
+    /// The durable pending-claim record is keyed by wallet id and the invitation's full viewing
+    /// key alone — nothing in that key distinguishes *which* identity the original attempt was
+    /// creating. The record does, however, carry the byte-exact serialized transition, and that
+    /// transition is the authoritative statement of what was submitted: its `public_keys` are the
+    /// keys the binding signature committed to, and its `denomination` is the value that left the
+    /// pool. Resuming means re-broadcasting those exact bytes, so the identity that results belongs
+    /// to *those* keys — never to whatever keys the retry happened to pass in.
+    ///
+    /// A retry whose keys or denomination differ is therefore not a resume of the same claim; it is
+    /// a request to create a different identity from an invitation that is already committed
+    /// elsewhere. Honouring it would let the caller
+    ///
+    /// * classify the original identity as belonging to another holder and clear the record (making
+    ///   a padded single-note claim permanently unrecoverable — its declared id embeds a random
+    ///   dummy nullifier and exists nowhere else),
+    /// * backfill an empty proof result with keys that were never in the stored transition, or
+    /// * register the original identity at the retry's local HD slot.
+    ///
+    /// So the claim fails closed here instead: nothing is re-broadcast, no proof is burned, and the
+    /// record is left intact for a retry that presents the original arguments.
+    #[error(
+        "Shielded invitation claim retry does not match the transition the earlier attempt \
+         submitted ({mismatch}); refusing to resume — retry with the original arguments, which \
+         the pending claim record has preserved"
+    )]
+    ShieldedClaimBindingMismatch { mismatch: String },
+
+    /// A shielded lifecycle operation could not obtain admission at the store, so it was refused
+    /// rather than allowed to run concurrently with the operation that holds it.
+    ///
+    /// Two directions, both retryable:
+    ///
+    /// * A **one-time-key claim** refused because `clear` / `unregister_wallet` / `remove_wallet`
+    ///   holds destructive admission over its wallet. Nothing was scanned, built or broadcast.
+    /// * A **destructive operation** refused because in-flight claims still hold admission and did
+    ///   not drain within the wait. Nothing was purged — deleting a pending-claim record while its
+    ///   transition is on the wire strands the created identity, so the purge fails closed and the
+    ///   caller retries.
+    ///
+    /// Admission is taken at the store rather than on the coordinator because that is the only
+    /// state two coordinators — or two processes on the same SQLite file — actually share
+    /// (`dashpay/platform#4313`).
+    #[error("Shielded lifecycle operation refused: {reason}")]
+    ShieldedLifecycleBusy { reason: String },
 
     #[error("Shielded key derivation failed: {0}")]
     ShieldedKeyDerivation(String),
@@ -1974,6 +2071,19 @@ impl PlatformWalletError {
             // Another payment blocks this tip: this call sent nothing (see
             // [`Self::is_retryable`] for why it is not run again).
             Self::ShieldedTipPending => NotSent,
+            // The one-time-key claim (#4313, carried in 5.2.0-int02): a scan
+            // paused on its budget and a claim refused admission at the store
+            // both stop before anything is built or broadcast.
+            Self::ShieldedForeignScanBudgetExhausted { .. } | Self::ShieldedLifecycleBusy { .. } => {
+                NotSent
+            }
+            // The invitation note is spent on chain with no proof this claim
+            // created the identity, and a binding mismatch refuses to resume an
+            // earlier attempt whose transition may have executed: both may
+            // follow a payment that left the wallet.
+            Self::ShieldedInviteAlreadyClaimed { .. } | Self::ShieldedClaimBindingMismatch { .. } => {
+                MaybeSent
+            }
             // Proven never to execute: the wallet held proof, when the spend's
             // result arrived, that another transition spent one of its notes
             // or that its anchor was pruned. Nothing was paid, and it cannot
@@ -2234,6 +2344,11 @@ impl PlatformWalletError {
                 // Proven never to execute, so a new attempt cannot pay twice;
                 // it selects other notes.
                 Self::ShieldedSpendNotExecuted { .. } => true,
+                // The one-time-key claim (#4313, carried): a scan paused on its
+                // checkpointed budget resumes when run again, and a claim refused
+                // admission gets in once the contending clear or claim ends.
+                Self::ShieldedForeignScanBudgetExhausted { .. }
+                | Self::ShieldedLifecycleBusy { .. } => true,
                 Self::PersisterLoad(source) | Self::PersisterStore(source) => source.is_transient(),
                 // Not even when transient: a transient flush leaves the
                 // operation's record buffered, and it may still commit at a
@@ -2255,7 +2370,10 @@ impl PlatformWalletError {
                 | Self::ShieldedRecoveryCorrupted { .. }
                 | Self::ShieldedRecoveryKeysRequired { .. }
                 | Self::ShieldedTipPending
-                | Self::TokenShieldedPoolSpendPending { .. } => false,
+                | Self::TokenShieldedPoolSpendPending { .. }
+                // Never `NotSent` (see `payment_delivery`); named so the match stays exhaustive.
+                | Self::ShieldedInviteAlreadyClaimed { .. }
+                | Self::ShieldedClaimBindingMismatch { .. } => false,
                 // Refusals running the same call again does not get past:
                 // the request, the wallet's state or the network has to
                 // change first.
@@ -3421,7 +3539,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 133;
+    const VARIANT_COUNT: usize = 137;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3563,6 +3681,11 @@ mod payment_delivery_tests {
             E::MasternodeVotingKeyNotInWallet { .. } => 130,
             E::WithdrawalAmountOutOfRange { .. } => 131,
             E::ShieldedIdentityCreateInputsConsumed { .. } => 132,
+            // The one-time-key claim (#4313, carried in 5.2.0-int02).
+            E::ShieldedForeignScanBudgetExhausted { .. } => 133,
+            E::ShieldedInviteAlreadyClaimed { .. } => 134,
+            E::ShieldedClaimBindingMismatch { .. } => 135,
+            E::ShieldedLifecycleBusy { .. } => 136,
         }
     }
 
@@ -4059,6 +4182,30 @@ mod payment_delivery_tests {
                 NotSent,
             ),
             (E::ShieldedTipPending, NotSent),
+            (
+                E::ShieldedForeignScanBudgetExhausted {
+                    scanned_through: 262_144,
+                },
+                NotSent,
+            ),
+            (
+                E::ShieldedInviteAlreadyClaimed {
+                    reason: "spent".into(),
+                },
+                MaybeSent,
+            ),
+            (
+                E::ShieldedClaimBindingMismatch {
+                    mismatch: "keys".into(),
+                },
+                MaybeSent,
+            ),
+            (
+                E::ShieldedLifecycleBusy {
+                    reason: "clear".into(),
+                },
+                NotSent,
+            ),
             (E::ShieldedBalanceBusy, NotSent),
             (
                 E::ShieldedTipRecipientMismatch {
@@ -4191,6 +4338,8 @@ mod payment_delivery_tests {
                 | PlatformWalletError::ShieldedOperationInProgress
                 | PlatformWalletError::TokenConfigurationUnavailable { .. }
                 | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+                | PlatformWalletError::ShieldedForeignScanBudgetExhausted { .. }
+                | PlatformWalletError::ShieldedLifecycleBusy { .. }
         )
     }
 

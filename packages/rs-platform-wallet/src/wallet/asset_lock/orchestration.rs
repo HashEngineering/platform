@@ -494,7 +494,12 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress
-        | E::MasternodeVotingKeyNotInWallet { .. } => false,
+        | E::MasternodeVotingKeyNotInWallet { .. }
+        // The one-time-key claim's errors (#4313, carried) fund no asset lock.
+        | E::ShieldedForeignScanBudgetExhausted { .. }
+        | E::ShieldedInviteAlreadyClaimed { .. }
+        | E::ShieldedClaimBindingMismatch { .. }
+        | E::ShieldedLifecycleBusy { .. } => false,
     }
 }
 
