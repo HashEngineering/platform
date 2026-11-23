@@ -6417,7 +6417,10 @@ mod tests {
             .record_token_pool_watch(wallet_id, watch)
             .await
             .expect("watch again");
-        coordinator.unregister_wallet(wallet_id).await;
+        coordinator
+            .unregister_wallet(wallet_id)
+            .await
+            .expect("unregister");
         let left = coordinator
             .store()
             .read()
@@ -6947,7 +6950,10 @@ mod tests {
         );
         register(other_wallet, &[0]).await.unwrap();
         restore(other_wallet, 0).await.unwrap();
-        coordinator.unregister_wallet(other_wallet).await;
+        coordinator
+            .unregister_wallet(other_wallet)
+            .await
+            .expect("unregister");
         assert!(
             watch.still_current(&pass),
             "another wallet's restore / removal doesn't touch this pass's state"
@@ -6964,7 +6970,10 @@ mod tests {
         assert!(!watch.still_current(&pass), "a restore writes watermarks");
 
         let watch = coordinator.store_epoch.watch();
-        coordinator.unregister_wallet(wallet_id).await;
+        coordinator
+            .unregister_wallet(wallet_id)
+            .await
+            .expect("unregister");
         assert!(!watch.still_current(&pass));
 
         let watch = coordinator.store_epoch.watch();
@@ -7096,7 +7105,10 @@ mod tests {
         );
 
         let epoch = coordinator.store_epoch.watch();
-        coordinator.unregister_wallet(wallet_id).await;
+        coordinator
+            .unregister_wallet(wallet_id)
+            .await
+            .expect("unregister");
         let same_keys = rebind(&[0]).await;
         queue_pass(epoch, &[0]).await;
         assert!(
