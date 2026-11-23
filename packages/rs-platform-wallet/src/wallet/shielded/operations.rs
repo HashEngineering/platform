@@ -38,7 +38,8 @@ use super::note_selection::{
     ensure_spend_kind_active, ensure_token_purchase_count, ensure_token_unshield_amount,
     ensure_withdrawal_amount_in_range, max_token_purchase_fee_notes, select_notes_for_denomination,
     select_notes_with_fee, token_pool_spend_token_actions, ChangeRequirement, ShieldedFeeKind,
-    ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan, TokenPoolSpendKind, SPEND_MIN_ACTIONS,
+    ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan, TokenPoolSpendKind,
+    SPEND_MIN_ACTIONS,
 };
 use super::store::{
     PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, ShieldedNote, ShieldedStore,
@@ -7786,9 +7787,7 @@ impl DispatchCheck<'_> {
         let applied_fee = self
             .fee_kind
             .compute(
-                self.note_count
-                    .max(self.num_outputs)
-                    .max(SPEND_MIN_ACTIONS),
+                self.note_count.max(self.num_outputs).max(SPEND_MIN_ACTIONS),
                 self.sdk.version(),
             )
             .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
@@ -7932,21 +7931,27 @@ async fn reserve_notes_matching<S: ShieldedStore>(
     let unspent = guard
         .get_unspent_notes(id)
         .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
-    let selection =
-        match select_notes_with_fee(&unspent, amount, outputs, fee_kind, change, platform_version) {
-            // The notes no longer make the confirmed selection: spent or reserved since, no
-            // longer covering it, or now needing more actions than one transition fits.
-            Err(
-                PlatformWalletError::ShieldedNoUnspentNotes
-                | PlatformWalletError::ShieldedInsufficientBalance { .. }
-                | PlatformWalletError::ShieldedSpendTooManyNotes { .. },
-            ) if expected_plan.is_some() => {
-                return Err(PlatformWalletError::ShieldedPlanChanged {
-                    fresh_selection: None,
-                })
-            }
-            other => other?,
-        };
+    let selection = match select_notes_with_fee(
+        &unspent,
+        amount,
+        outputs,
+        fee_kind,
+        change,
+        platform_version,
+    ) {
+        // The notes no longer make the confirmed selection: spent or reserved since, no
+        // longer covering it, or now needing more actions than one transition fits.
+        Err(
+            PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedInsufficientBalance { .. }
+            | PlatformWalletError::ShieldedSpendTooManyNotes { .. },
+        ) if expected_plan.is_some() => {
+            return Err(PlatformWalletError::ShieldedPlanChanged {
+                fresh_selection: None,
+            })
+        }
+        other => other?,
+    };
     if let Some((kind, expected)) = expected_plan {
         let (selected, _, exact_fee) = &selection;
         ensure_plan_holds(
