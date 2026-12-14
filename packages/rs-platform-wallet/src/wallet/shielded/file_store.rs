@@ -5447,7 +5447,7 @@ mod tests {
         let path = temp_tree_path("admission_barrier_blocks");
         let wallet_id: WalletId = [0x21; 32];
         let mut purger = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
-        let mut claimer = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+        let mut claimer = FileBackedShieldedStore::open_file_view(&path, 8).expect("store b");
         let now = 1_000_000;
 
         let barrier = AdmissionToken::new();
@@ -5486,7 +5486,7 @@ mod tests {
         let path = temp_tree_path("admission_lease_counted");
         let wallet_id: WalletId = [0x22; 32];
         let mut claimer = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
-        let mut purger = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+        let mut purger = FileBackedShieldedStore::open_file_view(&path, 8).expect("store b");
         let now = 1_000_000;
 
         let lease = AdmissionToken::new();
@@ -5686,7 +5686,7 @@ mod tests {
         let wallet_id: WalletId = [0x27; 32];
         let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
         let mut claimer = FileBackedShieldedStore::open_path(&path, 8).expect("claimer store");
-        let mut purger = FileBackedShieldedStore::open_path(&path, 8).expect("purger store");
+        let mut purger = FileBackedShieldedStore::open_file_view(&path, 8).expect("purger store");
         let now = 1_000_000;
 
         let lease = AdmissionToken::new();
@@ -5844,7 +5844,7 @@ mod tests {
         let claim_key = [0xC1; 32];
         let id = SubwalletId::new(wallet_id, CLAIM_ACCOUNT);
         let mut first = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
-        let mut second = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+        let mut second = FileBackedShieldedStore::open_file_view(&path, 8).expect("store b");
         let now = 1_000_000;
 
         // Both are admitted by the per-WALLET lease — that is the point: the
@@ -6059,7 +6059,7 @@ mod tests {
         let mut a = FileBackedShieldedStore::open_path(&path, 8).expect("store a");
         // B opens BEFORE A arms anything: its mirror is hydrated now and never
         // again, which is precisely the staleness this test exists to defeat.
-        let mut b = FileBackedShieldedStore::open_path(&path, 8).expect("store b");
+        let mut b = FileBackedShieldedStore::open_file_view(&path, 8).expect("store b");
         let now = 1_000_000;
 
         // ---- A: lease, reserve, arm, release ----
@@ -6211,7 +6211,7 @@ mod tests {
         }
 
         let first = FileBackedShieldedStore::open_path(&path, 8).expect("first open migrates");
-        let second = FileBackedShieldedStore::open_path(&path, 8)
+        let second = FileBackedShieldedStore::open_file_view(&path, 8)
             .expect("a second open must not fail on the column the first one added");
         drop((first, second));
 
