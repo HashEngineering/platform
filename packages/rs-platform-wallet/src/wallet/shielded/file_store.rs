@@ -5269,6 +5269,7 @@ mod tests {
             identity_nonce_finalized: false,
             identity_user_abandoned: false,
             anchor_height: Some(1),
+            identity_index: None,
         };
         let mut first = FileBackedShieldedStore::open_path(&path, 100).expect("open");
         assert_already_open(FileBackedShieldedStore::open_path(&path, 100), &path);
@@ -5408,6 +5409,8 @@ mod tests {
             .expect("a failed open must not keep the lock");
         drop(store);
         remove_store_files(&path);
+    }
+
     // ── Lifecycle admission (#4313) ────────────────────────────────────
     //
     // The fence's whole point is that it works between store INSTANCES, which
